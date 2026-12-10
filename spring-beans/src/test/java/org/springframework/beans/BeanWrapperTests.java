@@ -24,8 +24,15 @@ import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 import java.beans.PropertyEditorSupport;
+import java.io.ByteArrayInputStream;
+import java.io.InputStream;
+import java.io.Reader;
+import java.io.StringReader;
 import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.net.URL;
+import java.net.URLConnection;
+import java.net.URLStreamHandler;
 import java.security.ProtectionDomain;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -63,6 +70,7 @@ import org.springframework.core.convert.TypeDescriptor;
 import org.springframework.core.convert.support.DefaultConversionService;
 import org.springframework.core.convert.support.GenericConversionService;
 import org.springframework.core.io.DefaultResourceLoader;
+import org.springframework.core.io.UrlResource;
 import org.springframework.util.StopWatch;
 import org.springframework.util.StringUtils;
 
@@ -234,7 +242,7 @@ public final class BeanWrapperTests {
 	}
 
 	@Test
-	public void testPropertyDescriptors() {
+	public void testPropertyDescriptors() throws Exception {
 		TestBean target = new TestBean();
 		target.setSpouse(new TestBean());
 		BeanWrapper accessor = new BeanWrapperImpl(target);
@@ -263,11 +271,178 @@ public final class BeanWrapperTests {
 		assertFalse(accessor.isReadableProperty("class.package"));
 		assertFalse(accessor.isReadableProperty("class.module"));
 		assertFalse(accessor.isReadableProperty("class.classLoader"));
+		assertTrue(accessor.isReadableProperty("class.name"));
+		assertTrue(accessor.isReadableProperty("class.simpleName"));
 		assertTrue(accessor.isReadableProperty("classLoader"));
 		assertTrue(accessor.isWritableProperty("classLoader"));
 		OverridingClassLoader ocl = new OverridingClassLoader(getClass().getClassLoader());
 		accessor.setPropertyValue("classLoader", ocl);
 		assertSame(ocl, accessor.getPropertyValue("classLoader"));
+
+		accessor = new BeanWrapperImpl(new UrlResource("https://spring.io"));
+
+		assertFalse(accessor.isReadableProperty("class.package"));
+		assertFalse(accessor.isReadableProperty("class.module"));
+		assertFalse(accessor.isReadableProperty("class.classLoader"));
+		assertTrue(accessor.isReadableProperty("class.name"));
+		assertTrue(accessor.isReadableProperty("class.simpleName"));
+		assertTrue(accessor.isReadableProperty("URL.protocol"));
+		assertTrue(accessor.isReadableProperty("URL.host"));
+		assertTrue(accessor.isReadableProperty("URL.port"));
+		assertTrue(accessor.isReadableProperty("URL.file"));
+		assertFalse(accessor.isReadableProperty("URL.content"));
+		assertFalse(accessor.isReadableProperty("inputStream"));
+		assertTrue(accessor.isReadableProperty("filename"));
+		assertTrue(accessor.isReadableProperty("description"));
+
+		accessor = new BeanWrapperImpl(new ActiveResource());
+
+		assertTrue(accessor.isReadableProperty("resource"));
+	}
+
+	@Test
+	public void testReadOnlyCloseablePropertiesNotResolvedThroughDataBinding() {
+		// CVE-2022-22970: data binding must not resolve read-only stream properties
+		// (e.g. MultipartFile.getInputStream()), opening a new resource on every access
+		ReadOnlyStreamHolder holder = new ReadOnlyStreamHolder();
+		BeanWrapper accessor = new BeanWrapperImpl(holder);
+
+		assertTrue(accessor.isReadableProperty("name"));
+		assertFalse(accessor.isReadableProperty("inputStream"));
+		assertFalse(accessor.isReadableProperty("inputStream.class"));
+		assertFalse(accessor.isWritableProperty("inputStream.markSupported"));
+		assertFalse(accessor.isReadableProperty("reader"));
+		assertFalse(accessor.isReadableProperty("reader.class"));
+
+		try {
+			accessor.getPropertyValue("inputStream");
+			fail("Should have thrown NotReadablePropertyException");
+		}
+		catch (NotReadablePropertyException ex) {
+			// expected
+		}
+		try {
+			accessor.setPropertyValue("inputStream.class", "x");
+			fail("Should have thrown NotWritablePropertyException");
+		}
+		catch (NotWritablePropertyException ex) {
+			// expected
+		}
+		try {
+			accessor.setPropertyValue("reader.foo", "x");
+			fail("Should have thrown NotWritablePropertyException");
+		}
+		catch (NotWritablePropertyException ex) {
+			// expected
+		}
+		assertEquals(0, holder.inputStreamCalls);
+		assertEquals(0, holder.readerCalls);
+
+		// Writable stream properties remain available for regular binding
+		WritableStreamHolder writableHolder = new WritableStreamHolder();
+		accessor = new BeanWrapperImpl(writableHolder);
+		assertTrue(accessor.isReadableProperty("inputStream"));
+		assertTrue(accessor.isWritableProperty("inputStream"));
+		InputStream is = new ByteArrayInputStream(new byte[0]);
+		accessor.setPropertyValue("inputStream", is);
+		assertSame(is, accessor.getPropertyValue("inputStream"));
+
+		// Read-only properties generically resolved to a stream type are ignored as well
+		GenericStreamHolder genericHolder = new GenericStreamHolder();
+		accessor = new BeanWrapperImpl(genericHolder);
+		assertFalse(accessor.isReadableProperty("value"));
+		assertFalse(accessor.isReadableProperty("value.class"));
+		try {
+			accessor.setPropertyValue("value.foo", "x");
+			fail("Should have thrown NotWritablePropertyException");
+		}
+		catch (NotWritablePropertyException ex) {
+			// expected
+		}
+		assertEquals(0, genericHolder.valueCalls);
+
+		// AutoCloseable beans may still expose AutoCloseable properties (e.g. self-references)
+		accessor = new BeanWrapperImpl(new ActiveResource());
+		assertTrue(accessor.isReadableProperty("resource"));
+		assertTrue(accessor.isReadableProperty("resource.resource"));
+	}
+
+	@Test
+	public void testUrlContentNotResolvedThroughDataBinding() throws Exception {
+		// CVE-2022-22970: data binding must not trigger URL content resolution
+		final int[] connections = new int[1];
+		URLStreamHandler handler = new URLStreamHandler() {
+			@Override
+			protected URLConnection openConnection(URL u) {
+				connections[0]++;
+				return new URLConnection(u) {
+					@Override
+					public void connect() {
+					}
+					@Override
+					public Object getContent() {
+						return "content";
+					}
+					@Override
+					public InputStream getInputStream() {
+						return new ByteArrayInputStream(new byte[0]);
+					}
+				};
+			}
+		};
+		URL url = new URL(null, "test://example.com:8080/path", handler);
+
+		BeanWrapper accessor = new BeanWrapperImpl(url);
+		assertTrue(accessor.isReadableProperty("protocol"));
+		assertTrue(accessor.isReadableProperty("host"));
+		assertTrue(accessor.isReadableProperty("port"));
+		assertTrue(accessor.isReadableProperty("file"));
+		assertEquals("test", accessor.getPropertyValue("protocol"));
+		assertEquals("example.com", accessor.getPropertyValue("host"));
+		assertEquals(Integer.valueOf(8080), accessor.getPropertyValue("port"));
+		assertEquals("/path", accessor.getPropertyValue("file"));
+		assertFalse(accessor.isReadableProperty("content"));
+		try {
+			accessor.getPropertyValue("content");
+			fail("Should have thrown NotReadablePropertyException");
+		}
+		catch (NotReadablePropertyException ex) {
+			// expected
+		}
+
+		accessor = new BeanWrapperImpl(new UrlResource(url));
+		assertTrue(accessor.isReadableProperty("URL.host"));
+		assertFalse(accessor.isReadableProperty("URL.content"));
+		assertFalse(accessor.isReadableProperty("inputStream"));
+		try {
+			accessor.getPropertyValue("URL.content");
+			fail("Should have thrown NotReadablePropertyException");
+		}
+		catch (NotReadablePropertyException ex) {
+			// expected
+		}
+		try {
+			accessor.getPropertyValue("inputStream");
+			fail("Should have thrown NotReadablePropertyException");
+		}
+		catch (NotReadablePropertyException ex) {
+			// expected
+		}
+		try {
+			accessor.setPropertyValue("URL.content.foo", "x");
+			fail("Should have thrown NotWritablePropertyException");
+		}
+		catch (NotWritablePropertyException ex) {
+			// expected
+		}
+		try {
+			accessor.setPropertyValue("inputStream.foo", "x");
+			fail("Should have thrown NotWritablePropertyException");
+		}
+		catch (NotWritablePropertyException ex) {
+			// expected
+		}
+		assertEquals(0, connections[0]);
 	}
 
 	@Test
@@ -1704,6 +1879,79 @@ public final class BeanWrapperTests {
 
 		public ProtectionDomain getProtectionDomain() {
 			return getClass().getProtectionDomain();
+		}
+	}
+
+
+	public static class ReadOnlyStreamHolder {
+
+		private int inputStreamCalls;
+
+		private int readerCalls;
+
+		public String getName() {
+			return "holder";
+		}
+
+		public InputStream getInputStream() {
+			this.inputStreamCalls++;
+			return new ByteArrayInputStream(new byte[0]);
+		}
+
+		public Reader getReader() {
+			this.readerCalls++;
+			return new StringReader("");
+		}
+	}
+
+
+	public static class WritableStreamHolder {
+
+		private InputStream inputStream;
+
+		public InputStream getInputStream() {
+			return this.inputStream;
+		}
+
+		public void setInputStream(InputStream inputStream) {
+			this.inputStream = inputStream;
+		}
+	}
+
+
+	public static class GenericValueHolder<T> {
+
+		private final T value;
+
+		protected int valueCalls;
+
+		public GenericValueHolder(T value) {
+			this.value = value;
+		}
+
+		public T getValue() {
+			this.valueCalls++;
+			return this.value;
+		}
+	}
+
+
+	public static class GenericStreamHolder extends GenericValueHolder<InputStream> {
+
+		public GenericStreamHolder() {
+			super(new ByteArrayInputStream(new byte[0]));
+		}
+	}
+
+
+	public static class ActiveResource implements AutoCloseable {
+
+		public ActiveResource getResource() {
+			return this;
+		}
+
+		@Override
+		public void close() throws Exception {
 		}
 	}
 
