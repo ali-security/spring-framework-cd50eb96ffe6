@@ -619,6 +619,48 @@ public class DataBinderTests extends TestCase {
 		assertEquals("someMap[key4]", disallowedFields[1]);
 	}
 
+	// gh-36999
+	public void testBindingWithDisallowedMapFieldAndMissingSeparator() throws Exception {
+		TestBean rod = new TestBean();
+		DataBinder binder = new DataBinder(rod);
+		binder.setDisallowedFields(new String[] {"someMap[key1]"});
+
+		MutablePropertyValues pvs = new MutablePropertyValues();
+		pvs.add("someMap[key1]x", "value1");
+		try {
+			binder.bind(pvs);
+			fail("Should have thrown InvalidPropertyException");
+		}
+		catch (InvalidPropertyException ex) {
+			// expected
+			assertTrue(ex.getMessage(), ex.getMessage().contains("Invalid property key in path 'someMap[key1]x'"));
+		}
+		assertNull(rod.getSomeMap().get("key1"));
+	}
+
+	// gh-36999
+	public void testBindingWithDisallowedNestedFieldAndUnbalancedBrackets() throws Exception {
+		TestBean rod = new TestBean();
+		TestBean kerry = new TestBean("kerry", 35);
+		rod.setSpouse(kerry);
+		DataBinder binder = new DataBinder(rod);
+		binder.setDisallowedFields(new String[] {"spouse.name"});
+
+		MutablePropertyValues pvs = new MutablePropertyValues();
+		pvs.add("spouse.name", "value1");
+		pvs.add("spouse.[.name", "value2");
+		pvs.add("spouse.].name", "value3");
+		pvs.add("spouse.[X.name", "value4");
+		pvs.add("spouse.X[.name", "value5");
+
+		binder.bind(pvs);
+		binder.close();
+		assertEquals("kerry", kerry.getName());
+		String[] disallowedFields = binder.getBindingResult().getSuppressedFields();
+		assertEquals(1, disallowedFields.length);
+		assertEquals("spouse.name", disallowedFields[0]);
+	}
+
 	/**
 	 * Tests for required field, both null, non-existing and empty strings.
 	 */

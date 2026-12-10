@@ -1089,6 +1089,27 @@ public final class BeanWrapperTests {
 		}
 	}
 
+	@Test  // gh-36999
+	public void testGetNestedPropertyWithUnbalancedBracket() {
+		String[] propertyPaths = new String[] {"spouse.[.name", "spouse.].name", "spouse.[[.name",
+				"spouse.]].name", "spouse.][.name", "spouse.[X.name", "spouse.X[.name"};
+		ITestBean rod = new TestBean("rod", 31);
+		ITestBean kerry = new TestBean("kerry", 35);
+		rod.setSpouse(kerry);
+		BeanWrapper bw = new BeanWrapperImpl(rod);
+
+		for (String propertyPath : propertyPaths) {
+			try {
+				bw.getPropertyValue(propertyPath);
+				fail("Should have thrown NotReadablePropertyException for path '" + propertyPath + "'");
+			}
+			catch (NotReadablePropertyException ex) {
+				// expected
+				assertTrue(ex.getMessage(), ex.getMessage().endsWith("contains unbalanced brackets"));
+			}
+		}
+	}
+
 	@Test
 	public void testSetNestedProperty() throws Exception {
 		ITestBean rod = new TestBean("rod", 31);
@@ -1121,6 +1142,39 @@ public final class BeanWrapperTests {
 			// expected
 			assertTrue("it was the spouse property that was null, not " + ex.getPropertyName(),
 					ex.getPropertyName().equals("spouse"));
+		}
+	}
+
+	@Test  // gh-36999
+	public void testSetNestedPropertyWithUnbalancedBracket() {
+		String[] propertyPaths = new String[] {"spouse.[.name", "spouse.].name", "spouse.[[.name",
+				"spouse.]].name", "spouse.][.name", "spouse.[X.name", "spouse.X[.name"};
+		ITestBean rod = new TestBean("rod", 31);
+		ITestBean kerry = new TestBean("kerry", 35);
+		rod.setSpouse(kerry);
+		BeanWrapper bw = new BeanWrapperImpl(rod);
+
+		for (String propertyPath : propertyPaths) {
+			try {
+				bw.setPropertyValue(propertyPath, "Zurich");
+				fail("Should have thrown NotWritablePropertyException for path '" + propertyPath + "'");
+			}
+			catch (NotWritablePropertyException ex) {
+				// expected
+				assertTrue(ex.getMessage(), ex.getMessage().contains("does not exist"));
+				assertTrue(ex.getCause() instanceof NotReadablePropertyException);
+				assertTrue(ex.getCause().getMessage(),
+						ex.getCause().getMessage().endsWith("contains unbalanced brackets"));
+			}
+			try {
+				bw.setPropertyValue(new PropertyValue(propertyPath, "Zurich"));
+				fail("Should have thrown NotWritablePropertyException for path '" + propertyPath + "'");
+			}
+			catch (NotWritablePropertyException ex) {
+				// expected
+				assertTrue(ex.getMessage(), ex.getMessage().contains("does not exist"));
+			}
+			assertEquals("kerry", kerry.getName());
 		}
 	}
 
@@ -1230,6 +1284,40 @@ public final class BeanWrapperTests {
 		assertEquals("name0", bw.getPropertyValue("map['key.3'].name"));
 		assertEquals("nameA", bw.getPropertyValue("map[key4][0].name"));
 		assertEquals("nameB", bw.getPropertyValue("map[key4][1].name"));
+	}
+
+	@Test
+	public void testIndexedPropertyWithMissingSeparatorIsRejected() {
+		IndexedTestBean bean = new IndexedTestBean();
+		BeanWrapper bw = new BeanWrapperImpl(bean);
+		TestBean tb4 = ((TestBean) bean.getMap().get("key1"));
+
+		try {
+			bw.getPropertyValue("array[0]name");
+			fail("Should have thrown InvalidPropertyException");
+		}
+		catch (InvalidPropertyException ex) {
+			// expected
+			assertTrue(ex.getMessage(), ex.getMessage().contains("Invalid property key in path 'array[0]name'"));
+		}
+		try {
+			bw.getPropertyValue("map[key4]x[0].name");
+			fail("Should have thrown InvalidPropertyException");
+		}
+		catch (InvalidPropertyException ex) {
+			// expected
+			assertTrue(ex.getMessage(), ex.getMessage().contains("Invalid property key in path 'map[key4]x[0]'"));
+		}
+		try {
+			bw.setPropertyValue("map[key1]name", "value");
+			fail("Should have thrown InvalidPropertyException");
+		}
+		catch (InvalidPropertyException ex) {
+			// expected
+			assertTrue(ex.getMessage(), ex.getMessage().contains("Invalid property key in path 'map[key1]name'"));
+		}
+		assertSame(tb4, bean.getMap().get("key1"));
+		assertEquals("name4", tb4.getName());
 	}
 
 	@Test
