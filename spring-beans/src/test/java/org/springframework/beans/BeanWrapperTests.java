@@ -1,5 +1,5 @@
 /*
- * Copyright 2002-2013 the original author or authors.
+ * Copyright 2002-2022 the original author or authors.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -26,6 +26,7 @@ import static org.junit.Assert.fail;
 import java.beans.PropertyEditorSupport;
 import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.security.ProtectionDomain;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -56,10 +57,12 @@ import org.springframework.tests.sample.beans.ITestBean;
 import org.springframework.tests.sample.beans.IndexedTestBean;
 import org.springframework.tests.sample.beans.NumberTestBean;
 import org.springframework.tests.sample.beans.TestBean;
+import org.springframework.core.OverridingClassLoader;
 import org.springframework.core.convert.ConversionFailedException;
 import org.springframework.core.convert.TypeDescriptor;
 import org.springframework.core.convert.support.DefaultConversionService;
 import org.springframework.core.convert.support.GenericConversionService;
+import org.springframework.core.io.DefaultResourceLoader;
 import org.springframework.util.StopWatch;
 import org.springframework.util.StringUtils;
 
@@ -228,6 +231,96 @@ public final class BeanWrapperTests {
 		BeanWrapper bw = new BeanWrapperImpl(gb);
 		bw.setPropertyValue("name", "tom");
 		assertTrue("Set name to tom", gb.getName().equals("tom"));
+	}
+
+	@Test
+	public void testPropertyDescriptors() {
+		TestBean target = new TestBean();
+		target.setSpouse(new TestBean());
+		BeanWrapper accessor = new BeanWrapperImpl(target);
+		accessor.setPropertyValue("name", "a");
+		accessor.setPropertyValue("spouse.name", "b");
+
+		assertEquals("a", target.getName());
+		assertEquals("b", target.getSpouse().getName());
+		assertEquals("a", accessor.getPropertyValue("name"));
+		assertEquals("b", accessor.getPropertyValue("spouse.name"));
+		assertEquals(String.class, accessor.getPropertyDescriptor("name").getPropertyType());
+		assertEquals(String.class, accessor.getPropertyDescriptor("spouse.name").getPropertyType());
+
+		assertFalse(accessor.isReadableProperty("class.package"));
+		assertFalse(accessor.isReadableProperty("class.module"));
+		assertFalse(accessor.isReadableProperty("class.classLoader"));
+		assertTrue(accessor.isReadableProperty("class.name"));
+		assertTrue(accessor.isReadableProperty("class.simpleName"));
+		assertEquals(TestBean.class.getName(), accessor.getPropertyValue("class.name"));
+		assertEquals(TestBean.class.getSimpleName(), accessor.getPropertyValue("class.simpleName"));
+		assertEquals(String.class, accessor.getPropertyDescriptor("class.name").getPropertyType());
+		assertEquals(String.class, accessor.getPropertyDescriptor("class.simpleName").getPropertyType());
+
+		accessor = new BeanWrapperImpl(new DefaultResourceLoader());
+
+		assertFalse(accessor.isReadableProperty("class.package"));
+		assertFalse(accessor.isReadableProperty("class.module"));
+		assertFalse(accessor.isReadableProperty("class.classLoader"));
+		assertTrue(accessor.isReadableProperty("classLoader"));
+		assertTrue(accessor.isWritableProperty("classLoader"));
+		OverridingClassLoader ocl = new OverridingClassLoader(getClass().getClassLoader());
+		accessor.setPropertyValue("classLoader", ocl);
+		assertSame(ocl, accessor.getPropertyValue("classLoader"));
+	}
+
+	@Test
+	public void testClassLoaderNotReachableThroughClassProperty() {
+		// CVE-2022-22965: data binding must not reach a ClassLoader via "class.*" paths,
+		// e.g. class.module.classLoader.* (JDK 9+) or class.protectionDomain.classLoader.*
+		BeanWrapper accessor = new BeanWrapperImpl(new TestBean());
+
+		assertFalse(accessor.isReadableProperty("class.classLoader"));
+		assertFalse(accessor.isWritableProperty("class.classLoader"));
+		assertFalse(accessor.isReadableProperty("class.protectionDomain"));
+		assertFalse(accessor.isReadableProperty("class.protectionDomain.classLoader"));
+		assertFalse(accessor.isWritableProperty("class.protectionDomain.classLoader.defaultAssertionStatus"));
+		assertFalse(accessor.isReadableProperty("class.superclass.protectionDomain.classLoader"));
+		assertFalse(accessor.isReadableProperty("class.module"));
+		assertFalse(accessor.isReadableProperty("class.module.classLoader"));
+		assertFalse(accessor.isWritableProperty("class.module.classLoader.defaultAssertionStatus"));
+
+		try {
+			accessor.getPropertyValue("class.protectionDomain.classLoader");
+			fail("Should have thrown NotReadablePropertyException");
+		}
+		catch (NotReadablePropertyException ex) {
+			// expected
+		}
+		try {
+			accessor.setPropertyValue("class.protectionDomain.classLoader.defaultAssertionStatus", "false");
+			fail("Should have thrown NotWritablePropertyException");
+		}
+		catch (NotWritablePropertyException ex) {
+			// expected
+		}
+		try {
+			accessor.setPropertyValue("class.module.classLoader.defaultAssertionStatus", "false");
+			fail("Should have thrown NotWritablePropertyException");
+		}
+		catch (NotWritablePropertyException ex) {
+			// expected
+		}
+	}
+
+	@Test
+	public void testReadOnlyClassLoaderAndProtectionDomainPropertiesIgnored() {
+		// Read-only ClassLoader properties (e.g. ProtectionDomain.getClassLoader()) are not exposed
+		BeanWrapper accessor = new BeanWrapperImpl(TestBean.class.getProtectionDomain());
+		assertFalse(accessor.isReadableProperty("classLoader"));
+		assertFalse(accessor.isWritableProperty("classLoader.defaultAssertionStatus"));
+
+		accessor = new BeanWrapperImpl(new ReadOnlyClassLoaderHolder());
+		assertFalse(accessor.isReadableProperty("classLoader"));
+		assertFalse(accessor.isReadableProperty("protectionDomain"));
+		assertFalse(accessor.isReadableProperty("protectionDomain.classLoader"));
+		assertTrue(accessor.isReadableProperty("name"));
 	}
 
 	@Test
@@ -1596,6 +1689,22 @@ public final class BeanWrapperTests {
 
 	private static class DifferentTestBean extends TestBean {
 		// class to test naming of beans in a BeanWrapper error message
+	}
+
+
+	public static class ReadOnlyClassLoaderHolder {
+
+		public String getName() {
+			return "holder";
+		}
+
+		public ClassLoader getClassLoader() {
+			return getClass().getClassLoader();
+		}
+
+		public ProtectionDomain getProtectionDomain() {
+			return getClass().getProtectionDomain();
+		}
 	}
 
 
