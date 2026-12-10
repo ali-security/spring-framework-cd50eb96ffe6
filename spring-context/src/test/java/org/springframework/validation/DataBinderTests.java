@@ -56,6 +56,7 @@ import org.springframework.core.convert.support.DefaultConversionService;
 import org.springframework.format.Formatter;
 import org.springframework.format.number.NumberFormatter;
 import org.springframework.format.support.FormattingConversionService;
+import org.springframework.util.AutoPopulatingList;
 import org.springframework.util.StringUtils;
 
 /**
@@ -1614,6 +1615,40 @@ public class DataBinderTests extends TestCase {
 		}
 	}
 
+	// gh-37634
+	public void testAutoGrowSelfPopulatingRawListWithinDefaultLimit() throws Exception {
+		RawListForm form = new RawListForm();
+		DataBinder binder = new DataBinder(form, "form");
+
+		MutablePropertyValues mpvs = new MutablePropertyValues();
+		mpvs.add("items[255].name", "test");
+		binder.bind(mpvs);
+
+		List<?> items = form.getItems();
+		assertEquals(256, items.size());
+		assertTrue(items.get(255) instanceof TestBean);
+		assertEquals("test", ((TestBean) items.get(255)).getName());
+	}
+
+	// gh-37634
+	public void testAutoGrowSelfPopulatingRawListBeyondDefaultLimit() throws Exception {
+		RawListForm form = new RawListForm();
+		DataBinder binder = new DataBinder(form, "form");
+
+		MutablePropertyValues mpvs = new MutablePropertyValues();
+		mpvs.add("items[256].name", "test");
+		try {
+			binder.bind(mpvs);
+			fail("Should have thrown InvalidPropertyException");
+		}
+		catch (InvalidPropertyException ex) {
+			// expected
+			assertTrue(ex.getMessage().contains("Cannot get element with index 256 from List of size 0"));
+		}
+		List<?> items = form.getItems();
+		assertTrue(items.isEmpty());
+	}
+
 	public void testNestedGrowingList() {
 		Form form = new Form();
 		DataBinder binder = new DataBinder(form, "form");
@@ -1830,6 +1865,21 @@ public class DataBinderTests extends TestCase {
 
 		public Map<String, Object> getF() {
 			return f;
+		}
+	}
+
+
+	@SuppressWarnings({ "rawtypes", "unused" })
+	private static class RawListForm {
+
+		private List items = new AutoPopulatingList<TestBean>(TestBean.class);
+
+		public List getItems() {
+			return this.items;
+		}
+
+		public void setItems(List items) {
+			this.items = items;
 		}
 	}
 
